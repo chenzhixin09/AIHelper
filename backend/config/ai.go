@@ -10,7 +10,7 @@ import (
 const (
 	defaultBaseURL       = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 	defaultModel         = "qwen-plus"
-	defaultTimeoutSecond = 30
+	defaultTimeoutSecond = 90
 )
 
 // AIConfig defines runtime config for AI chat calls.

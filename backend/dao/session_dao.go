@@ -101,6 +101,68 @@ LIMIT ?`
 	return list, nil
 }
 
+func (d *SessionDAO) ListSessionsByUser(ctx context.Context, userID string) ([]model.Session, error) {
+	if userID == "" {
+		return nil, errors.New("userID empty")
+	}
+
+	const query = `
+SELECT id, user_id, title, created_at, updated_at, deleted_at
+FROM sessions
+WHERE user_id = ? AND deleted_at IS NULL
+ORDER BY updated_at DESC, id DESC`
+
+	rows, err := d.db.QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var sessions []model.Session
+	for rows.Next() {
+		var s model.Session
+		if err := rows.Scan(&s.ID, &s.UserID, &s.Title, &s.CreatedAt, &s.UpdatedAt, &s.DeletedAt); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
+func (d *SessionDAO) ListMessagesBySession(ctx context.Context, sessionID string) ([]model.Message, error) {
+	if sessionID == "" {
+		return nil, errors.New("sessionID empty")
+	}
+
+	const query = `
+SELECT id, session_id, user_id, content, is_user, created_at
+FROM messages
+WHERE session_id = ?
+ORDER BY created_at ASC, id ASC`
+
+	rows, err := d.db.QueryContext(ctx, query, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []model.Message
+	for rows.Next() {
+		var m model.Message
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.UserID, &m.Content, &m.IsUser, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 func (d *SessionDAO) InsertMessage(ctx context.Context, sessionID string, userID string, content string, isUser bool) error {
 	if sessionID == "" || userID == "" {
 		return errors.New("sessionID/userID empty")

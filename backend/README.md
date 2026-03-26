@@ -168,8 +168,18 @@ go run .
 
 ## 后续建议
 
-1. 增加 SSE 流式输出接口（`/chat/stream`）。
-2. 在 `dao` 层替换为 MySQL/PostgreSQL 持久化会话记录。
-3. 增加鉴权、限流、请求追踪中间件。
-4. 增加多轮上下文管理（按 `user_id` + `session_id`）。
+1. 在 `dao` 层替换为 MySQL/PostgreSQL 持久化会话记录。
+2. 增加鉴权、限流、请求追踪中间件。
+3. 增加多轮上下文管理（按 `user_id` + `session_id`）。
+
+## 流式对话接口
+
+- 路径：`POST /api/v1/AI/chat/stream`
+- 请求体：与 `POST /api/v1/AI/chat` 一致（`session_id`、`message`、`model_type`）
+- 返回：`text/event-stream`
+- 事件约定：
+  - `session`：首包下发 `session_id`（新会话场景用于前端立即绑定会话）
+  - `delta`：模型增量输出片段
+  - `done`：输出结束，包含完整 `reply` 与 `session_id`
+  - `error`：输出过程失败
 
