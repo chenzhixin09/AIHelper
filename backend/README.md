@@ -46,6 +46,12 @@ AIHelper
 - `common`: 公共工具与统一响应结构。
 - `service/chat_service.go`: 遗留 mock 实现，当前未接入路由主链路。
 
+## 依赖注入（DI）约定
+
+- 所有依赖（`DB`、`Redis`、`DAO`、`Service`、`Controller`）统一在 `main.go` 中装配。
+- `router` 层只负责路由绑定，不再创建业务依赖。
+- `controller` 通过构造函数注入 `service`，`service` 通过构造函数注入 `dao`。
+
 ## 已提供接口
 
 ### 1) 健康检查
@@ -67,9 +73,12 @@ AIHelper
 ```json
 {
   "session_id": "s001",
-  "message": "你好"
+  "message": "你好",
+  "model_type": "dashscope"
 }
 ```
+
+- `model_type` 可选，支持 `dashscope` / `openai`，为空时按后端默认模型回退（`AI_DEFAULT_MODEL_TYPE`）。
 
 - 成功返回：
 
@@ -130,9 +139,13 @@ AIHelper
 
 ### 4) 配置说明
 
-- `DASHSCOPE_API_KEY`: DashScope API Key（必填）
-- `DASHSCOPE_BASE_URL`: OpenAI 兼容端点（可选，默认 DashScope）
-- `DASHSCOPE_MODEL`: 模型名（可选，默认 `qwen-plus`）
+- `AI_DEFAULT_MODEL_TYPE`: 默认模型类型（可选，默认 `dashscope`）
+- `DASHSCOPE_API_KEY`: DashScope API Key（启用 `dashscope` 必填）
+- `DASHSCOPE_BASE_URL`: DashScope OpenAI 兼容端点（可选，默认 DashScope）
+- `DASHSCOPE_MODEL`: DashScope 模型名（可选，默认 `qwen-plus`）
+- `OPENAI_API_KEY`: OpenAI API Key（启用 `openai` 必填）
+- `OPENAI_BASE_URL`: OpenAI 兼容端点（可选，默认 `https://api.openai.com/v1`）
+- `OPENAI_MODEL`: OpenAI 模型名（可选，默认 `gpt-4o-mini`）
 - `AI_TIMEOUT_SECONDS`: 请求超时时间（秒，可选，默认 `30`）
 - `MYSQL_DSN`: 用户表连接串
 - `REDIS_ADDR`/`REDIS_PASSWORD`/`REDIS_DB`: Refresh Token 存储

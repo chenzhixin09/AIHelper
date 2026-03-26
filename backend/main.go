@@ -1,10 +1,19 @@
 package main
 
 import (
+	"AIHelper/ai"
+	"AIHelper/config"
+	sessionController "AIHelper/controller/session"
+	userController "AIHelper/controller/user"
+	"AIHelper/dao"
+	"AIHelper/middleware"
+	authService "AIHelper/service/auth"
+	sessionService "AIHelper/service/session"
 	"log"
 	"net/http"
 
 	"AIHelper/router"
+	"AIHelper/storage"
 	"github.com/joho/godotenv"
 )
 
@@ -14,7 +23,27 @@ func main() {
 		log.Println(".env not found, fallback to system environment variables")
 	}
 
-	mux := router.NewRouter()
+	// 统一依赖装配：main 是唯一装配入口。
+	authCfg := config.LoadAuthConfig()
+
+	db, err := storage.GetMySQL()
+	if err != nil {
+		log.Fatalf("init mysql failed: %v", err)
+	}
+	redisClient := storage.GetRedis()
+
+	userDAO := dao.NewUserDAO(db)
+	sessionDAO := dao.NewSessionDAO(db)
+	aiFactory := ai.GetGlobalFactory()
+
+	authSvc := authService.NewService(userDAO, redisClient)
+	sessionSvc := sessionService.NewService(sessionDAO, aiFactory)
+
+	userHandler := userController.NewHandler(authSvc, authCfg.Timeout)
+	sessionHandler := sessionController.NewHandler(sessionSvc)
+	authMiddleware := middleware.AuthMiddleware(authSvc)
+
+	mux := router.NewRouter(userHandler, authMiddleware, sessionHandler)
 
 	server := &http.Server{
 		Addr:    ":8080",

@@ -1,18 +1,14 @@
 package session
 
 import (
+	"AIHelper/ai"
 	"AIHelper/config"
 	"AIHelper/dao"
-	"AIHelper/storage"
 	"context"
 	"errors"
-	"fmt"
-	"log"
-	"os"
-	"strings"
-
-	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/schema"
+	"log"
+	"strings"
 )
 
 var (
@@ -21,41 +17,39 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 )
 
-func Chat(ctx context.Context, userID string, sessionID string, request string) (newSessionID string, reply string, err error) {
+type Service struct {
+	sessionDAO *dao.SessionDAO
+	aiCfg      config.AIConfig
+	models     *ai.AIModelFactory
+}
+
+func NewService(sessionDAO *dao.SessionDAO, models *ai.AIModelFactory) *Service {
+	if models == nil {
+		models = ai.GetGlobalFactory()
+	}
+	return &Service{
+		sessionDAO: sessionDAO,
+		aiCfg:      config.LoadAIConfig(),
+		models:     models,
+	}
+}
+
+func (s *Service) Chat(ctx context.Context, userID string, sessionID string, request string, modelType string) (newSessionID string, reply string, err error) {
 	message := strings.TrimSpace(request)
 	if message == "" {
 		return sessionID, "", ErrBadRequest
 	}
 
-	cfg := config.LoadAIConfig()
-
-	apiKey := os.Getenv("DASHSCOPE_API_KEY")
-	if apiKey == "" {
-		log.Println("session chat config error: DASHSCOPE_API_KEY is empty")
-		return sessionID, "", ErrInternal
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	timeoutCtx, cancel := context.WithTimeout(ctx, s.aiCfg.Timeout)
 	defer cancel()
 
-	llm, err := openai.NewChatModel(timeoutCtx, &openai.ChatModelConfig{
-		APIKey:  apiKey,
-		BaseURL: cfg.BaseURL,
-		Model:   cfg.Model,
-	})
-	if err != nil {
-		log.Printf("session chat model init failed: %v", err)
+	model := s.models.Get(modelType)
+	if model == nil {
+		log.Printf("session chat model unavailable, requested_type=%s", modelType)
 		return sessionID, "", ErrInternal
 	}
 
 	// 1) 读历史（若 session_id 为空则创建新 session）
-	db, err := storage.GetMySQL()
-	if err != nil {
-		log.Printf("session get mysql failed: %v", err)
-		return sessionID, "", ErrInternal
-	}
-	sessionDAO := dao.NewSessionDAO(db)
-
 	title := message
 	if len([]rune(title)) > 100 {
 		title = string([]rune(title)[:100])
@@ -63,13 +57,13 @@ func Chat(ctx context.Context, userID string, sessionID string, request string) 
 
 	newID := sessionID
 	if newID == "" {
-		newID, err = sessionDAO.CreateSession(timeoutCtx, userID, title)
+		newID, err = s.sessionDAO.CreateSession(timeoutCtx, userID, title)
 		if err != nil {
 			log.Printf("session create failed: %v", err)
 			return "", "", ErrInternal
 		}
 	} else {
-		ok, err := sessionDAO.SessionBelongsToUser(timeoutCtx, newID, userID)
+		ok, err := s.sessionDAO.SessionBelongsToUser(timeoutCtx, newID, userID)
 		if err != nil {
 			log.Printf("session check belongs failed: %v", err)
 			return "", "", ErrInternal
@@ -79,7 +73,7 @@ func Chat(ctx context.Context, userID string, sessionID string, request string) 
 		}
 	}
 
-	history, err := sessionDAO.GetRecentMessages(timeoutCtx, newID, 20)
+	history, err := s.sessionDAO.GetRecentMessages(timeoutCtx, newID, 20)
 	if err != nil {
 		log.Printf("session get history failed: %v", err)
 		return newID, "", ErrInternal
@@ -102,32 +96,24 @@ func Chat(ctx context.Context, userID string, sessionID string, request string) 
 		Content: message,
 	})
 
-	// 3) 调用 LLM
-	response, err := llm.Generate(timeoutCtx, llmMessages)
+	// 3) 先写入用户消息，再调用 LLM
+	if err := s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, message, true); err != nil {
+		log.Printf("session insert user message failed: %v", err)
+		return newID, "", ErrInternal
+	}
+
+	replyText, err := model.Generate(timeoutCtx, llmMessages)
 	if err != nil {
 		log.Printf("session chat generate failed: %v", err)
 		return newID, "", ErrInternal
 	}
 
-	// 4) 写入历史（user + assistant）
-	if err := sessionDAO.InsertMessage(timeoutCtx, newID, userID, message, true); err != nil {
-		log.Printf("session insert user message failed: %v", err)
-		return newID, "", ErrInternal
-	}
-	if err := sessionDAO.InsertMessage(timeoutCtx, newID, userID, response.Content, false); err != nil {
+	// 4) 写入 assistant 消息
+	if err := s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, replyText, false); err != nil {
 		log.Printf("session insert assistant message failed: %v", err)
 		return newID, "", ErrInternal
 	}
-	_ = sessionDAO.TouchSession(timeoutCtx, newID, userID)
+	_ = s.sessionDAO.TouchSession(timeoutCtx, newID, userID)
 
-	return newID, response.Content, nil
-}
-
-// Parse user_id from jwt subject if needed.
-// Kept for future extension; current controller passes userID directly.
-func ParseUserIDFromString(v string) (string, error) {
-	if strings.TrimSpace(v) == "" {
-		return "", errors.New("empty userID")
-	}
-	return fmt.Sprintf("%s", v), nil
+	return newID, replyText, nil
 }

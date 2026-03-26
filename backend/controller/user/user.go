@@ -2,36 +2,38 @@ package user
 
 import (
 	"AIHelper/common"
-	"AIHelper/config"
-	"AIHelper/dao"
 	"AIHelper/model"
 	authService "AIHelper/service/auth"
-	"AIHelper/storage"
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-func Login(c *gin.Context) {
+type Handler struct {
+	authSvc *authService.Service
+	timeout time.Duration
+}
+
+func NewHandler(authSvc *authService.Service, timeout time.Duration) *Handler {
+	return &Handler{
+		authSvc: authSvc,
+		timeout: timeout,
+	}
+}
+
+func (h *Handler) Login(c *gin.Context) {
 	var req model.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Fail(c, http.StatusBadRequest, 40001, "请求体格式错误")
 		return
 	}
 
-	cfg := config.LoadAuthConfig()
-	db, err := storage.GetMySQL()
-	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, 50000, "服务繁忙，请稍后重试")
-		return
-	}
-	svc := authService.NewService(dao.NewUserDAO(db), storage.GetRedis())
-
-	timeoutCtx, timeoutCancel := context.WithTimeout(c.Request.Context(), cfg.Timeout)
+	timeoutCtx, timeoutCancel := context.WithTimeout(c.Request.Context(), h.timeout)
 	defer timeoutCancel()
 
-	resp, err := svc.Login(timeoutCtx, req)
+	resp, err := h.authSvc.Login(timeoutCtx, req)
 	if err != nil {
 		switch err {
 		case authService.ErrInvalidCredentials:
@@ -45,25 +47,17 @@ func Login(c *gin.Context) {
 	common.Success(c, resp)
 }
 
-func Register(c *gin.Context) {
+func (h *Handler) Register(c *gin.Context) {
 	var req model.RegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Fail(c, http.StatusBadRequest, 40001, "请求体格式错误")
 		return
 	}
 
-	cfg := config.LoadAuthConfig()
-	db, err := storage.GetMySQL()
-	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, 50000, "服务繁忙，请稍后重试")
-		return
-	}
-	svc := authService.NewService(dao.NewUserDAO(db), storage.GetRedis())
-
-	timeoutCtx, timeoutCancel := context.WithTimeout(c.Request.Context(), cfg.Timeout)
+	timeoutCtx, timeoutCancel := context.WithTimeout(c.Request.Context(), h.timeout)
 	defer timeoutCancel()
 
-	resp, err := svc.Register(timeoutCtx, req)
+	resp, err := h.authSvc.Register(timeoutCtx, req)
 	if err != nil {
 		switch err {
 		case authService.ErrInvalidRegister:
@@ -79,25 +73,17 @@ func Register(c *gin.Context) {
 	common.Success(c, resp)
 }
 
-func Refresh(c *gin.Context) {
+func (h *Handler) Refresh(c *gin.Context) {
 	var req model.RefreshRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Fail(c, http.StatusBadRequest, 40001, "请求体格式错误")
 		return
 	}
 
-	db, err := storage.GetMySQL()
-	if err != nil {
-		common.Fail(c, http.StatusInternalServerError, 50000, "服务繁忙，请稍后重试")
-		return
-	}
-	svc := authService.NewService(dao.NewUserDAO(db), storage.GetRedis())
-
-	cfg := config.LoadAuthConfig()
-	timeoutCtx, timeoutCancel := context.WithTimeout(c.Request.Context(), cfg.Timeout)
+	timeoutCtx, timeoutCancel := context.WithTimeout(c.Request.Context(), h.timeout)
 	defer timeoutCancel()
 
-	resp, err := svc.Refresh(timeoutCtx, req.RefreshToken)
+	resp, err := h.authSvc.Refresh(timeoutCtx, req.RefreshToken)
 	if err != nil {
 		switch err {
 		case authService.ErrInvalidToken:

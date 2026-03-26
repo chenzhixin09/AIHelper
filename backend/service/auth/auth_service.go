@@ -169,6 +169,20 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (model.Token
 	return s.issueTokens(ctx, user)
 }
 
+// ParseAccessToken 解析并校验 access token，返回用户基础身份信息。
+func (s *Service) ParseAccessToken(tokenString string) (int64, string, error) {
+	token := strings.TrimSpace(tokenString)
+	if token == "" {
+		return 0, "", ErrInvalidToken
+	}
+
+	parsed, err := s.parseToken(token, "access")
+	if err != nil {
+		return 0, "", ErrInvalidToken
+	}
+	return parsed.UserID, parsed.Username, nil
+}
+
 func (s *Service) issueTokens(ctx context.Context, user model.User) (model.TokenResponse, error) {
 	now := time.Now()
 	accessExpiresAt := now.Add(s.cfg.AccessTTL)

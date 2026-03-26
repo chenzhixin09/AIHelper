@@ -1,14 +1,16 @@
 package router
 
 import (
+	sessionController "AIHelper/controller/session"
+	userController "AIHelper/controller/user"
 	"net/http"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
 
-// 创建gin引擎并创建分组
-func NewRouter() *gin.Engine {
+// NewRouter 创建gin引擎并创建分组
+func NewRouter(userHandler *userController.Handler, authMiddleware gin.HandlerFunc, sessionHandler *sessionController.Handler) *gin.Engine {
 	r := gin.Default()
 	r.Use(cors.Default())
 	apiGroup := r.Group("/api/v1")
@@ -17,8 +19,8 @@ func NewRouter() *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"message": "ok"})
 	})
 	{
-		AIRouter(apiGroup.Group("/AI"))
-		UserRouter(apiGroup.Group("/user"))
+		AIRouter(apiGroup.Group("/AI"), authMiddleware, sessionHandler)
+		UserRouter(apiGroup.Group("/user"), userHandler)
 	}
 
 	return r
