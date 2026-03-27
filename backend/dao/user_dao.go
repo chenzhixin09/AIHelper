@@ -3,40 +3,26 @@ package dao
 import (
 	"AIHelper/model"
 	"context"
-	"database/sql"
-	"errors"
+	"time"
+
+	"gorm.io/gorm"
 )
 
 type UserDAO struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
-func NewUserDAO(db *sql.DB) *UserDAO {
+func NewUserDAO(db *gorm.DB) *UserDAO {
 	return &UserDAO{db: db}
 }
 
 func (d *UserDAO) GetByUsername(ctx context.Context, username string) (model.User, error) {
-	const query = `
-SELECT id, name, email, username, password, created_at, updated_at, deleted_at
-FROM users
-WHERE username = ? AND deleted_at IS NULL
-LIMIT 1`
-
 	var user model.User
-	err := d.db.QueryRowContext(ctx, query, username).Scan(
-		&user.ID,
-		&user.Name,
-		&user.Email,
-		&user.Username,
-		&user.Password,
-		&user.CreatedAt,
-		&user.UpdatedAt,
-		&user.DeletedAt,
-	)
+	err := d.db.WithContext(ctx).
+		Table("users").
+		Where("username = ? AND deleted_at IS NULL", username).
+		First(&user).Error
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return model.User{}, sql.ErrNoRows
-		}
 		return model.User{}, err
 	}
 
@@ -44,18 +30,17 @@ LIMIT 1`
 }
 
 func (d *UserDAO) CreateUser(ctx context.Context, req model.RegisterRequest, passwordHash string) (int64, error) {
-	const query = `
-INSERT INTO users (name, email, username, password, created_at, updated_at)
-VALUES (?, ?, ?, ?, NOW(), NOW())`
-
-	result, err := d.db.ExecContext(ctx, query, req.Name, req.Email, req.Username, passwordHash)
-	if err != nil {
+	now := time.Now()
+	user := model.User{
+		Name:      req.Name,
+		Email:     req.Email,
+		Username:  req.Username,
+		Password:  passwordHash,
+		CreatedAt: &now,
+		UpdatedAt: &now,
+	}
+	if err := d.db.WithContext(ctx).Table("users").Create(&user).Error; err != nil {
 		return 0, err
 	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	return id, nil
+	return user.ID, nil
 }

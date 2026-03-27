@@ -6,11 +6,15 @@ import (
 	"AIHelper/dao"
 	"AIHelper/model"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/eino/schema"
+	"github.com/go-redis/redis/v8"
 )
 
 var (
@@ -19,18 +23,25 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 )
 
+const (
+	contextCacheLimit = 20
+	contextCacheTTL   = 24 * time.Hour
+)
+
 type Service struct {
 	sessionDAO *dao.SessionDAO
+	redis      *redis.Client
 	aiCfg      config.AIConfig
 	models     *ai.AIModelFactory
 }
 
-func NewService(sessionDAO *dao.SessionDAO, models *ai.AIModelFactory) *Service {
+func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory) *Service {
 	if models == nil {
 		models = ai.GetGlobalFactory()
 	}
 	return &Service{
 		sessionDAO: sessionDAO,
+		redis:      redisClient,
 		aiCfg:      config.LoadAIConfig(),
 		models:     models,
 	}
@@ -45,8 +56,8 @@ func (s *Service) Chat(ctx context.Context, userID string, sessionID string, req
 	timeoutCtx, cancel := context.WithTimeout(ctx, s.aiCfg.Timeout)
 	defer cancel()
 
-	model := s.models.Get(modelType)
-	if model == nil {
+	aiModel := s.models.Get(modelType)
+	if aiModel == nil {
 		return sessionID, "", ErrInternal
 	}
 
@@ -72,33 +83,28 @@ func (s *Service) Chat(ctx context.Context, userID string, sessionID string, req
 		}
 	}
 
-	history, err := s.sessionDAO.GetRecentMessages(timeoutCtx, newID, 20)
+	// 2) Redis 作为上下文主来源：先确保上下文存在，再追加当前用户消息并从 Redis 读取
+	if _, err = s.buildContextFromRedisOrDB(timeoutCtx, userID, newID); err != nil {
+		return newID, "", ErrInternal
+	}
+	userMsg := model.Message{
+		SessionID: newID,
+		UserID:    userID,
+		Content:   message,
+		IsUser:    true,
+		CreatedAt: time.Now(),
+	}
+	if appendErr := s.appendMessageToRedis(timeoutCtx, userID, newID, userMsg); appendErr != nil {
+		log.Printf("[chat] append user message to redis failed user_id=%s session_id=%s err=%v", userID, newID, appendErr)
+	}
+	history, err := s.buildContextFromRedisOrDB(timeoutCtx, userID, newID)
 	if err != nil {
 		return newID, "", ErrInternal
 	}
 
-	// 2) 组装 LLM 输入：历史 + 当前消息
-	var llmMessages []*schema.Message
-	for _, m := range history {
-		role := schema.RoleType("assistant")
-		if m.IsUser {
-			role = schema.RoleType("user")
-		}
-		llmMessages = append(llmMessages, &schema.Message{
-			Role:    role,
-			Content: m.Content,
-		})
-	}
-	llmMessages = append(llmMessages, &schema.Message{
-		Role:    schema.RoleType("user"),
-		Content: message,
-	})
-
-	// 3) 先写入用户消息，再调用 LLM
-	if err := s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, message, true); err != nil {
-		return newID, "", ErrInternal
-	}
-	replyText, err := model.Generate(timeoutCtx, llmMessages)
+	// 3) 组装 LLM 输入（从 Redis 读取到的上下文）
+	llmMessages := s.toLLMMessages(history)
+	replyText, err := aiModel.Generate(timeoutCtx, llmMessages)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || timeoutCtx.Err() == context.DeadlineExceeded {
 
@@ -108,6 +114,20 @@ func (s *Service) Chat(ctx context.Context, userID string, sessionID string, req
 		return newID, "", ErrInternal
 	}
 
+	assistantMsg := model.Message{
+		SessionID: newID,
+		UserID:    userID,
+		Content:   replyText,
+		IsUser:    false,
+		CreatedAt: time.Now(),
+	}
+	if appendErr := s.appendMessageToRedis(timeoutCtx, userID, newID, assistantMsg); appendErr != nil {
+		log.Printf("[chat] append assistant message to redis failed user_id=%s session_id=%s err=%v", userID, newID, appendErr)
+	}
+	// 4) Redis 更新后再落库
+	if err := s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, message, true); err != nil {
+		return newID, "", ErrInternal
+	}
 	if err := s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, replyText, false); err != nil {
 		log.Printf("[chat] insert assistant message failed user_id=%s session_id=%s err=%v", userID, newID, err)
 		return newID, "", ErrInternal
@@ -134,8 +154,8 @@ func (s *Service) ChatStream(
 	timeoutCtx, cancel := context.WithTimeout(ctx, s.aiCfg.Timeout)
 	defer cancel()
 
-	model := s.models.Get(modelType)
-	if model == nil {
+	aiModel := s.models.Get(modelType)
+	if aiModel == nil {
 		return sessionID, "", ErrInternal
 	}
 
@@ -167,36 +187,44 @@ func (s *Service) ChatStream(
 		}
 	}
 
-	history, err := s.sessionDAO.GetRecentMessages(timeoutCtx, newID, 20)
+	if _, err = s.buildContextFromRedisOrDB(timeoutCtx, userID, newID); err != nil {
+		return newID, "", ErrInternal
+	}
+	userMsg := model.Message{
+		SessionID: newID,
+		UserID:    userID,
+		Content:   message,
+		IsUser:    true,
+		CreatedAt: time.Now(),
+	}
+	if appendErr := s.appendMessageToRedis(timeoutCtx, userID, newID, userMsg); appendErr != nil {
+		log.Printf("[chat-stream] append user message to redis failed user_id=%s session_id=%s err=%v", userID, newID, appendErr)
+	}
+	history, err := s.buildContextFromRedisOrDB(timeoutCtx, userID, newID)
 	if err != nil {
 		return newID, "", ErrInternal
 	}
 
-	var llmMessages []*schema.Message
-	for _, m := range history {
-		role := schema.RoleType("assistant")
-		if m.IsUser {
-			role = schema.RoleType("user")
-		}
-		llmMessages = append(llmMessages, &schema.Message{
-			Role:    role,
-			Content: m.Content,
-		})
-	}
-	llmMessages = append(llmMessages, &schema.Message{
-		Role:    schema.RoleType("user"),
-		Content: message,
-	})
+	llmMessages := s.toLLMMessages(history)
 
+	replyText, err := aiModel.GenerateStream(timeoutCtx, llmMessages, onChunk)
+	if err != nil {
+		return newID, "", ErrInternal
+	}
+
+	assistantMsg := model.Message{
+		SessionID: newID,
+		UserID:    userID,
+		Content:   replyText,
+		IsUser:    false,
+		CreatedAt: time.Now(),
+	}
+	if appendErr := s.appendMessageToRedis(timeoutCtx, userID, newID, assistantMsg); appendErr != nil {
+		log.Printf("[chat-stream] append assistant message to redis failed user_id=%s session_id=%s err=%v", userID, newID, appendErr)
+	}
 	if err = s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, message, true); err != nil {
 		return newID, "", ErrInternal
 	}
-
-	replyText, err := model.GenerateStream(timeoutCtx, llmMessages, onChunk)
-	if err != nil {
-		return newID, "", ErrInternal
-	}
-
 	if err = s.sessionDAO.InsertMessage(timeoutCtx, newID, userID, replyText, false); err != nil {
 		log.Printf("[chat-stream] insert assistant message failed user_id=%s session_id=%s err=%v", userID, newID, err)
 		return newID, "", ErrInternal
@@ -244,5 +272,108 @@ func (s *Service) ListMessages(ctx context.Context, userID string, sessionID str
 		log.Printf("session message list failed: %v", err)
 		return nil, ErrInternal
 	}
+	if warmErr := s.warmupRecent20ToRedis(timeoutCtx, userID, sessionID); warmErr != nil {
+		log.Printf("session warmup redis failed user_id=%s session_id=%s err=%v", userID, sessionID, warmErr)
+	}
 	return messages, nil
+}
+
+func (s *Service) toLLMMessages(history []model.Message) []*schema.Message {
+	llmMessages := make([]*schema.Message, 0, len(history))
+	for _, m := range history {
+		role := schema.RoleType("assistant")
+		if m.IsUser {
+			role = schema.RoleType("user")
+		}
+		llmMessages = append(llmMessages, &schema.Message{
+			Role:    role,
+			Content: m.Content,
+		})
+	}
+	return llmMessages
+}
+
+func (s *Service) buildContextFromRedisOrDB(ctx context.Context, userID string, sessionID string) ([]model.Message, error) {
+	if s.redis == nil {
+		return s.sessionDAO.GetRecentMessages(ctx, sessionID, contextCacheLimit)
+	}
+
+	cached, err := s.getContextFromRedis(ctx, userID, sessionID)
+	if err == nil && len(cached) > 0 {
+		return cached, nil
+	}
+	if err != nil && !errors.Is(err, redis.Nil) {
+		log.Printf("redis get context failed user_id=%s session_id=%s err=%v", userID, sessionID, err)
+	}
+
+	history, dbErr := s.sessionDAO.GetRecentMessages(ctx, sessionID, contextCacheLimit)
+	if dbErr != nil {
+		return nil, dbErr
+	}
+	if setErr := s.setContextToRedis(ctx, userID, sessionID, history); setErr != nil {
+		log.Printf("redis set context failed user_id=%s session_id=%s err=%v", userID, sessionID, setErr)
+	}
+	return history, nil
+}
+
+func (s *Service) warmupRecent20ToRedis(ctx context.Context, userID string, sessionID string) error {
+	if s.redis == nil {
+		return nil
+	}
+	history, err := s.sessionDAO.GetRecentMessages(ctx, sessionID, contextCacheLimit)
+	if err != nil {
+		return err
+	}
+	return s.setContextToRedis(ctx, userID, sessionID, history)
+}
+
+func (s *Service) appendMessageToRedis(ctx context.Context, userID string, sessionID string, msg model.Message) error {
+	history, err := s.buildContextFromRedisOrDB(ctx, userID, sessionID)
+	if err != nil {
+		return err
+	}
+	history = append(history, msg)
+	history = s.trimContextTo20(history)
+	return s.setContextToRedis(ctx, userID, sessionID, history)
+}
+
+func (s *Service) trimContextTo20(messages []model.Message) []model.Message {
+	if len(messages) <= contextCacheLimit {
+		return messages
+	}
+	return messages[len(messages)-contextCacheLimit:]
+}
+
+func (s *Service) getContextFromRedis(ctx context.Context, userID string, sessionID string) ([]model.Message, error) {
+	if s.redis == nil {
+		return nil, redis.Nil
+	}
+	raw, err := s.redis.Get(ctx, s.contextRedisKey(userID, sessionID)).Result()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, redis.Nil
+	}
+	var history []model.Message
+	if err = json.Unmarshal([]byte(raw), &history); err != nil {
+		return nil, err
+	}
+	return history, nil
+}
+
+func (s *Service) setContextToRedis(ctx context.Context, userID string, sessionID string, messages []model.Message) error {
+	if s.redis == nil {
+		return nil
+	}
+	messages = s.trimContextTo20(messages)
+	raw, err := json.Marshal(messages)
+	if err != nil {
+		return err
+	}
+	return s.redis.Set(ctx, s.contextRedisKey(userID, sessionID), raw, contextCacheTTL).Err()
+}
+
+func (s *Service) contextRedisKey(userID string, sessionID string) string {
+	return fmt.Sprintf("chat_ctx:%s:%s", userID, sessionID)
 }

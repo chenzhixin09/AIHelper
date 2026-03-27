@@ -26,18 +26,18 @@ func main() {
 	// 统一依赖装配：main 是唯一装配入口。
 	authCfg := config.LoadAuthConfig()
 
-	db, err := storage.GetMySQL()
+	gormDB, err := storage.GetGORM()
 	if err != nil {
-		log.Fatalf("init mysql failed: %v", err)
+		log.Fatalf("init gorm failed: %v", err)
 	}
 	redisClient := storage.GetRedis()
 
-	userDAO := dao.NewUserDAO(db)
-	sessionDAO := dao.NewSessionDAO(db)
+	userDAO := dao.NewUserDAO(gormDB)
+	sessionDAO := dao.NewSessionDAO(gormDB)
 	aiFactory := ai.GetGlobalFactory()
 
 	authSvc := authService.NewService(userDAO, redisClient)
-	sessionSvc := sessionService.NewService(sessionDAO, aiFactory)
+	sessionSvc := sessionService.NewService(sessionDAO, redisClient, aiFactory)
 
 	userHandler := userController.NewHandler(authSvc, authCfg.Timeout)
 	sessionHandler := sessionController.NewHandler(sessionSvc)
