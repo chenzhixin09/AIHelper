@@ -11,13 +11,15 @@ const (
 	defaultBaseURL       = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 	defaultModel         = "qwen-plus"
 	defaultTimeoutSecond = 90
+	defaultStreamTimeout = 300
 )
 
 // AIConfig defines runtime config for AI chat calls.
 type AIConfig struct {
-	BaseURL string
-	Model   string
-	Timeout time.Duration
+	BaseURL       string
+	Model         string
+	Timeout       time.Duration
+	StreamTimeout time.Duration
 }
 
 // LoadAIConfig loads AI config from env with safe defaults.
@@ -38,10 +40,17 @@ func LoadAIConfig() AIConfig {
 			timeoutSeconds = parsed
 		}
 	}
+	streamTimeoutSeconds := defaultStreamTimeout
+	if raw := strings.TrimSpace(os.Getenv("AI_STREAM_TIMEOUT_SECONDS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			streamTimeoutSeconds = parsed
+		}
+	}
 
 	return AIConfig{
-		BaseURL: baseURL,
-		Model:   model,
-		Timeout: time.Duration(timeoutSeconds) * time.Second,
+		BaseURL:       baseURL,
+		Model:         model,
+		Timeout:       time.Duration(timeoutSeconds) * time.Second,
+		StreamTimeout: time.Duration(streamTimeoutSeconds) * time.Second,
 	}
 }

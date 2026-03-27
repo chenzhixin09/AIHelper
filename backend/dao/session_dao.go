@@ -144,5 +144,19 @@ func (d *SessionDAO) TouchSession(ctx context.Context, sessionID string, userID 
 		Update("updated_at", time.Now()).Error
 }
 
+func (d *SessionDAO) SoftDeleteSession(ctx context.Context, sessionID string, userID string) error {
+	if sessionID == "" || userID == "" {
+		return errors.New("sessionID/userID empty")
+	}
+	now := time.Now()
+	return d.db.WithContext(ctx).
+		Table("sessions").
+		Where("id = ? AND user_id = ? AND deleted_at IS NULL", sessionID, userID).
+		Updates(map[string]any{
+			"deleted_at": now,
+			"updated_at": now,
+		}).Error
+}
+
 // For unit/logic convenience, not used in queries.
 func MustParseTime(t time.Time) time.Time { return t }

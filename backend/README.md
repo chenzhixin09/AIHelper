@@ -146,7 +146,8 @@ AIHelper
 - `OPENAI_API_KEY`: OpenAI API Key（启用 `openai` 必填）
 - `OPENAI_BASE_URL`: OpenAI 兼容端点（可选，默认 `https://api.openai.com/v1`）
 - `OPENAI_MODEL`: OpenAI 模型名（可选，默认 `gpt-4o-mini`）
-- `AI_TIMEOUT_SECONDS`: 请求超时时间（秒，可选，默认 `30`）
+- `AI_TIMEOUT_SECONDS`: 普通请求超时时间（秒，可选，默认 `90`）
+- `AI_STREAM_TIMEOUT_SECONDS`: 流式请求超时时间（秒，可选，默认 `300`）
 - `MYSQL_DSN`: 用户表连接串
 - `REDIS_ADDR`/`REDIS_PASSWORD`/`REDIS_DB`: Refresh Token 存储
 - `JWT_SECRET`: JWT 签名密钥

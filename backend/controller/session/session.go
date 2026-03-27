@@ -52,6 +52,10 @@ func (h *Handler) Chat(c *gin.Context) {
 			common.Fail(c, http.StatusForbidden, 40301, "session 不属于当前用户")
 			return
 		}
+		if errors.Is(err, sessionService.ErrTimeout) {
+			common.Fail(c, http.StatusGatewayTimeout, 50001, "模型响应超时，请稍后重试")
+			return
+		}
 		common.Fail(c, http.StatusInternalServerError, 50000, "服务繁忙，请稍后重试")
 		return
 	}
@@ -119,6 +123,8 @@ func (h *Handler) ChatStream(c *gin.Context) {
 			msg = "message 不能为空"
 		} else if errors.Is(err, sessionService.ErrUnauthorized) {
 			msg = "session 不属于当前用户"
+		} else if errors.Is(err, sessionService.ErrTimeout) {
+			msg = "模型响应超时，请稍后重试"
 		}
 		_ = writeEvent("error", gin.H{"message": msg})
 		return
@@ -195,4 +201,25 @@ func (h *Handler) ListMessages(c *gin.Context) {
 		})
 	}
 	common.Success(c, gin.H{"messages": resp})
+}
+
+func (h *Handler) DeleteSession(c *gin.Context) {
+	userIDInt64 := c.MustGet(middleware.ContextUserIDKey).(int64)
+	userID := fmt.Sprintf("%d", userIDInt64)
+	sessionID := c.Param("session_id")
+
+	err := h.sessionSvc.DeleteSession(c.Request.Context(), userID, sessionID)
+	if err != nil {
+		if errors.Is(err, sessionService.ErrBadRequest) {
+			common.Fail(c, http.StatusBadRequest, 40002, "session_id 不能为空")
+			return
+		}
+		if errors.Is(err, sessionService.ErrUnauthorized) {
+			common.Fail(c, http.StatusForbidden, 40301, "session 不属于当前用户")
+			return
+		}
+		common.Fail(c, http.StatusInternalServerError, 50000, "服务繁忙，请稍后重试")
+		return
+	}
+	common.Success(c, gin.H{"deleted": true})
 }
