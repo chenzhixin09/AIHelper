@@ -50,11 +50,11 @@ type claims struct {
 	jwt.RegisteredClaims
 }
 
-func NewService(userDAO *dao.UserDAO, redisClient *redis.Client) *Service {
+func NewService(userDAO *dao.UserDAO, redisClient *redis.Client, cfg config.AuthConfig) *Service {
 	return &Service{
 		userDAO: userDAO,
 		redis:   redisClient,
-		cfg:     config.LoadAuthConfig(),
+		cfg:     cfg,
 	}
 }
 

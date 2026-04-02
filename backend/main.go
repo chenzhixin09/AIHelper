@@ -3,6 +3,7 @@ package main
 import (
 	"AIHelper/ai"
 	"AIHelper/config"
+	fileController "AIHelper/controller/file"
 	sessionController "AIHelper/controller/session"
 	userController "AIHelper/controller/user"
 	"AIHelper/dao"
@@ -10,6 +11,7 @@ import (
 	"AIHelper/mq"
 	"AIHelper/rag"
 	authService "AIHelper/service/auth"
+	fileService "AIHelper/service/file"
 	sessionService "AIHelper/service/session"
 	"context"
 	"log"
@@ -28,15 +30,16 @@ func main() {
 		log.Println(".env not found, fallback to system environment variables")
 	}
 
-	// 统一依赖装配：main 是唯一装配入口。
-	authCfg := config.LoadAuthConfig()
+	appCfg := config.MustLoad()
+	config.SetConfig(appCfg)
+	authCfg := appCfg.Auth
 
-	gormDB, err := storage.GetGORM()
+	gormDB, err := storage.GetGORM(authCfg)
 	if err != nil {
 		log.Fatalf("init gorm failed: %v", err)
 	}
-	redisClient := storage.GetRedis()
-	rabbitCfg := config.LoadRabbitMQConfig()
+	redisClient := storage.GetRedis(authCfg)
+	rabbitCfg := appCfg.RabbitMQ
 	var rabbitConn *amqp.Connection
 	if rabbitCfg.Enabled {
 		rabbitConn, err = storage.GetRabbitConn(rabbitCfg)
@@ -59,15 +62,26 @@ func main() {
 	}
 
 	seqGen := storage.NewSeqGenerator(redisClient)
-	ragCfg := config.LoadRAGConfig()
-	hashEmbedder := rag.NewHashEmbedder(ragCfg.EmbeddingDims)
+	ragCfg := appCfg.RAG
+	var ragEmbedder rag.Embedder
+	if cfg := appCfg.RagModelConfig; cfg.APIKey != "" && cfg.Model != "" {
+		remoteEmb, embErr := rag.NewRemoteEmbedderFromConfig(context.Background(), cfg)
+		if embErr != nil {
+			log.Fatalf("init remote rag embedder failed: %v", embErr)
+		}
+		ragEmbedder = remoteEmb
+		log.Println("RAG: remote embedding (Ark-compatible) enabled")
+	} else {
+		ragEmbedder = rag.NewHashEmbedder(ragCfg.EmbeddingDims)
+		log.Println("RAG: RAG_MODEL_API_KEY / RAG_MODEL_NAME not set, using hash embedder fallback")
+	}
 	chunker := rag.NewChunker(ragCfg.ChunkSize, ragCfg.ChunkOverlap)
-	ragIndexer := rag.NewRAGIndexer(hashEmbedder, chunker, redisClient)
+	ragIndexer := rag.NewRAGIndexer(ragEmbedder, chunker, redisClient)
 	ragRetriever := rag.NewRetriever(redisClient)
-	ragQuery := rag.NewRAGQuery(hashEmbedder, ragRetriever, ragCfg.TopK)
+	ragQuery := rag.NewRAGQuery(ragEmbedder, ragRetriever, ragCfg.TopK)
 
-	authSvc := authService.NewService(userDAO, redisClient)
-	sessionSvc := sessionService.NewService(sessionDAO, redisClient, aiFactory, chatPublisher, seqGen, ragQuery)
+	authSvc := authService.NewService(userDAO, redisClient, authCfg)
+	sessionSvc := sessionService.NewService(sessionDAO, redisClient, aiFactory, chatPublisher, seqGen, ragQuery, appCfg.AI, ragCfg)
 
 	userHandler := userController.NewHandler(authSvc, authCfg.Timeout)
 	ragPublisher, err := mq.NewRAGIndexPublisher(rabbitConn, ragCfg, rabbitCfg)
@@ -77,7 +91,9 @@ func main() {
 	if ragPublisher != nil {
 		defer ragPublisher.Close()
 	}
-	sessionHandler := sessionController.NewHandler(sessionSvc, ragDocDAO, ragPublisher, ragRetriever, ragCfg)
+	sessionHandler := sessionController.NewHandler(sessionSvc)
+	fileSvc := fileService.NewService(ragDocDAO, ragPublisher, ragRetriever, ragCfg)
+	fileHandler := fileController.NewHandler(fileSvc)
 	authMiddleware := middleware.AuthMiddleware(authSvc)
 
 	chatConsumer := mq.NewChatPersistConsumer(rabbitConn, rabbitCfg, sessionDAO)
@@ -97,7 +113,7 @@ func main() {
 		}()
 	}
 
-	mux := router.NewRouter(userHandler, authMiddleware, sessionHandler)
+	mux := router.NewRouter(userHandler, authMiddleware, sessionHandler, fileHandler)
 
 	server := &http.Server{
 		Addr:    ":8080",

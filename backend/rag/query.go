@@ -26,10 +26,15 @@ func (q *RAGQuery) Retrieve(ctx context.Context, userID string, question string)
 	if q.embedder == nil || q.retriever == nil || strings.TrimSpace(question) == "" {
 		return nil, nil
 	}
-	vec, err := q.embedder.Embed(ctx, question)
+
+	vecs, err := q.embedder.EmbedStrings(ctx, []string{question})
 	if err != nil {
 		return nil, err
 	}
+	if len(vecs) == 0 {
+		return nil, nil
+	}
+	vec := vecs[0]
 	return q.retriever.Retrieve(ctx, userID, vec, q.topK)
 }
 

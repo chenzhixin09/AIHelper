@@ -1,9 +1,6 @@
 package config
 
 import (
-	"os"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -24,33 +21,10 @@ type AIConfig struct {
 
 // LoadAIConfig loads AI config from env with safe defaults.
 func LoadAIConfig() AIConfig {
-	baseURL := strings.TrimSpace(os.Getenv("DASHSCOPE_BASE_URL"))
-	if baseURL == "" {
-		baseURL = defaultBaseURL
-	}
-
-	model := strings.TrimSpace(os.Getenv("DASHSCOPE_MODEL"))
-	if model == "" {
-		model = defaultModel
-	}
-
-	timeoutSeconds := defaultTimeoutSecond
-	if raw := strings.TrimSpace(os.Getenv("AI_TIMEOUT_SECONDS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			timeoutSeconds = parsed
-		}
-	}
-	streamTimeoutSeconds := defaultStreamTimeout
-	if raw := strings.TrimSpace(os.Getenv("AI_STREAM_TIMEOUT_SECONDS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			streamTimeoutSeconds = parsed
-		}
-	}
-
 	return AIConfig{
-		BaseURL:       baseURL,
-		Model:         model,
-		Timeout:       time.Duration(timeoutSeconds) * time.Second,
-		StreamTimeout: time.Duration(streamTimeoutSeconds) * time.Second,
+		BaseURL:       envString("DASHSCOPE_BASE_URL", defaultBaseURL),
+		Model:         envString("DASHSCOPE_MODEL", defaultModel),
+		Timeout:       envDurationSeconds("AI_TIMEOUT_SECONDS", defaultTimeoutSecond, 1),
+		StreamTimeout: envDurationSeconds("AI_STREAM_TIMEOUT_SECONDS", defaultStreamTimeout, 1),
 	}
 }

@@ -1,6 +1,10 @@
 package rag
 
-import "context"
+import (
+	"context"
+
+	"github.com/cloudwego/eino/components/embedding"
+)
 
 type Chunk struct {
 	DocID  string
@@ -23,6 +27,10 @@ type RetrieveResult struct {
 	Score   float64 `json:"score"`
 }
 
+// Option 与 CloudWeGo Eino embedding 组件选项一致，便于 RemoteEmbedder 直接透传。
+type Option = embedding.Option
+
+// Embedder 批量向量化接口；索引与查询均通过 EmbedStrings 调用远程或本地实现。
 type Embedder interface {
-	Embed(ctx context.Context, text string) ([]float64, error)
+	EmbedStrings(ctx context.Context, texts []string, opts ...Option) ([][]float64, error)
 }

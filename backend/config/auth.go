@@ -2,7 +2,6 @@ package config
 
 import (
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -28,57 +27,14 @@ type AuthConfig struct {
 }
 
 func LoadAuthConfig() AuthConfig {
-	mysqlDSN := strings.TrimSpace(os.Getenv("MYSQL_DSN"))
-	if mysqlDSN == "" {
-		mysqlDSN = defaultMySQLDSN
-	}
-
-	redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
-	if redisAddr == "" {
-		redisAddr = defaultRedisAddr
-	}
-
-	redisDB := 0
-	if raw := strings.TrimSpace(os.Getenv("REDIS_DB")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
-			redisDB = parsed
-		}
-	}
-
-	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	if secret == "" {
-		secret = defaultJWTSecret
-	}
-
-	accessMinutes := defaultAccessTokenMinute
-	if raw := strings.TrimSpace(os.Getenv("JWT_ACCESS_MINUTES")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			accessMinutes = parsed
-		}
-	}
-
-	refreshHours := defaultRefreshTokenHour
-	if raw := strings.TrimSpace(os.Getenv("JWT_REFRESH_HOURS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			refreshHours = parsed
-		}
-	}
-
-	timeoutSec := defaultAuthTimeoutSecond
-	if raw := strings.TrimSpace(os.Getenv("AUTH_TIMEOUT_SECONDS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			timeoutSec = parsed
-		}
-	}
-
 	return AuthConfig{
-		MySQLDSN:      mysqlDSN,
-		RedisAddr:     redisAddr,
+		MySQLDSN:      envString("MYSQL_DSN", defaultMySQLDSN),
+		RedisAddr:     envString("REDIS_ADDR", defaultRedisAddr),
 		RedisPassword: strings.TrimSpace(os.Getenv("REDIS_PASSWORD")),
-		RedisDB:       redisDB,
-		JWTSecret:     secret,
-		AccessTTL:     time.Duration(accessMinutes) * time.Minute,
-		RefreshTTL:    time.Duration(refreshHours) * time.Hour,
-		Timeout:       time.Duration(timeoutSec) * time.Second,
+		RedisDB:       envIntWithMin("REDIS_DB", 0, 0),
+		JWTSecret:     envString("JWT_SECRET", defaultJWTSecret),
+		AccessTTL:     time.Duration(envIntWithMin("JWT_ACCESS_MINUTES", defaultAccessTokenMinute, 1)) * time.Minute,
+		RefreshTTL:    time.Duration(envIntWithMin("JWT_REFRESH_HOURS", defaultRefreshTokenHour, 1)) * time.Hour,
+		Timeout:       envDurationSeconds("AUTH_TIMEOUT_SECONDS", defaultAuthTimeoutSecond, 1),
 	}
 }

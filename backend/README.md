@@ -51,6 +51,7 @@ AIHelper
 - 所有依赖（`DB`、`Redis`、`DAO`、`Service`、`Controller`）统一在 `main.go` 中装配。
 - `router` 层只负责路由绑定，不再创建业务依赖。
 - `controller` 通过构造函数注入 `service`，`service` 通过构造函数注入 `dao`。
+- 配置统一通过 `config.MustLoad()/LoadAll()` 在 `main.go` 读取一次，再向 `storage/service` 注入；下层禁止再调用 `LoadXxxConfig()`。
 
 ## 已提供接口
 
@@ -161,6 +162,12 @@ AIHelper
 
 ### 4) 配置说明
 
+配置加载入口：
+
+- 统一入口：`config.LoadAll()`（返回完整 `AppConfig`）；
+- 启动入口：`config.MustLoad()`（在 `LoadAll` 基础上增加关键配置告警）；
+- 全局访问：`config.SetConfig(appCfg)` + `config.GetConfig()`（仅用于装配期共享，不作为下层重新读环境变量的手段）。
+
 - `AI_DEFAULT_MODEL_TYPE`: 默认模型类型（可选，默认 `dashscope`）
 - `DASHSCOPE_API_KEY`: DashScope API Key（启用 `dashscope` 必填）
 - `DASHSCOPE_BASE_URL`: DashScope OpenAI 兼容端点（可选，默认 DashScope）
@@ -184,6 +191,11 @@ AIHelper
 - `RAG_QUERY_TIMEOUT_SECONDS`: RAG 检索超时秒数（默认 `8`）
 - `RAG_INDEX_QUEUE`: RAG 索引任务队列名（默认 `aihelper.rag.index`）
 - `RAG_EMBEDDING_DIMS`: 向量维度（默认 `128`）
+- `RAG_MODEL_BASE_URL`: 远程向量服务 BaseURL（可选，空则使用 Ark 默认地址）
+- `RAG_MODEL_API_KEY`: 远程向量服务 API Key（与 `RAG_MODEL_NAME` 同时配置时启用语义向量）
+- `RAG_MODEL_NAME`: 向量模型/推理接入点 ID（endpoint）
+
+启动后可通过 `config.GetConfig().RagModelConfig`（与 `config.GetConfig().RAG.RagModelConfig` 相同）读取上述三项。
 - `RAG_ALLOWED_EXTENSIONS`: 允许扩展名（默认 `.txt,.md`）
 - `RAG_WORKER_COUNT`: 索引消费者并发数（默认 `3`）
 - `RAG_WORKER_PREFETCH`: 索引消费者 prefetch（默认 `10`）

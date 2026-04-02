@@ -167,6 +167,7 @@ func (c *RAGIndexConsumer) worker(ctx context.Context, msgs <-chan amqp.Delivery
 	}
 }
 
+// 处理文档建库
 func (c *RAGIndexConsumer) handleTask(ctx context.Context, raw []byte) error {
 	var task RAGIndexTask
 	if err := json.Unmarshal(raw, &task); err != nil {

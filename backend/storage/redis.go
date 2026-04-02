@@ -12,9 +12,8 @@ var (
 	redisOnce   sync.Once
 )
 
-func GetRedis() *redis.Client {
+func GetRedis(cfg config.AuthConfig) *redis.Client {
 	redisOnce.Do(func() {
-		cfg := config.LoadAuthConfig()
 		redisClient = redis.NewClient(&redis.Options{
 			Addr:     cfg.RedisAddr,
 			Password: cfg.RedisPassword,

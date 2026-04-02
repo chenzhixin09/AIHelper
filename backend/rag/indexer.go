@@ -8,6 +8,8 @@ import (
 	"github.com/go-redis/redis/v8"
 )
 
+const embedBatchSize = 32
+
 type RAGIndexer struct {
 	embedder Embedder
 	chunker  *Chunker
@@ -33,12 +35,28 @@ func (r *RAGIndexer) Index(ctx context.Context, doc DocMeta, content string) (in
 		return 0, nil
 	}
 
-	pipe := r.redis.Pipeline()
-	for i, part := range parts {
-		vec, err := r.embedder.Embed(ctx, part)
+	allVecs := make([][]float64, len(parts))
+	for start := 0; start < len(parts); start += embedBatchSize {
+		end := start + embedBatchSize
+		if end > len(parts) {
+			end = len(parts)
+		}
+		batch := parts[start:end]
+		vecs, err := r.embedder.EmbedStrings(ctx, batch)
 		if err != nil {
 			return 0, err
 		}
+		if len(vecs) != len(batch) {
+			return 0, fmt.Errorf("embedder returned %d vectors for %d texts", len(vecs), len(batch))
+		}
+		for j := range vecs {
+			allVecs[start+j] = vecs[j]
+		}
+	}
+
+	pipe := r.redis.Pipeline()
+	for i, part := range parts {
+		vec := allVecs[i]
 		chunkID := fmt.Sprintf("%s:%d", doc.DocID, i)
 		vecRaw, _ := json.Marshal(vec)
 		key := chunkKey(doc.UserID, chunkID)

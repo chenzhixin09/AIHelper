@@ -19,6 +19,7 @@ func NewRetriever(redisClient *redis.Client) *Retriever {
 	return &Retriever{redis: redisClient}
 }
 
+// 用户问题向量和数据库向量对比查找
 func (r *Retriever) Retrieve(ctx context.Context, userID string, queryVec []float64, topK int) ([]RetrieveResult, error) {
 	if r.redis == nil || userID == "" || topK <= 0 {
 		return nil, nil

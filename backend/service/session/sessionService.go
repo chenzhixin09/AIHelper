@@ -48,15 +48,15 @@ type redisMessage struct {
 	Content string `json:"c"` // content
 }
 
-func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory, publisher *mq.ChatPersistPublisher, seqGen *storage.SeqGenerator, ragQuery *rag.RAGQuery) *Service {
+func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory, publisher *mq.ChatPersistPublisher, seqGen *storage.SeqGenerator, ragQuery *rag.RAGQuery, aiCfg config.AIConfig, ragCfg config.RAGConfig) *Service {
 	if models == nil {
 		models = ai.GetGlobalFactory()
 	}
 	return &Service{
 		sessionDAO: sessionDAO,
 		redis:      redisClient,
-		aiCfg:      config.LoadAIConfig(),
-		ragCfg:     config.LoadRAGConfig(),
+		aiCfg:      aiCfg,
+		ragCfg:     ragCfg,
 		models:     models,
 		publisher:  publisher,
 		seqGen:     seqGen,
@@ -163,7 +163,7 @@ func (s *Service) executeChat(
 	defer cancel()
 	llmMessages := s.toLLMMessages(s.trimContextTo20(llmHistory))
 	if s.shouldUseRAG(ragMode) {
-		results, ragErr := s.ragQuery.Retrieve(llmCtx, userID, message)
+		results, ragErr := s.ragQuery.Retrieve(llmCtx, userID, message) //获取RAG资料入口
 		if ragErr != nil {
 			log.Printf("[%s] rag retrieve failed, fallback plain chat user_id=%s session_id=%s err=%v", logPrefix, userID, newID, ragErr)
 		} else if len(results) > 0 {
@@ -171,7 +171,7 @@ func (s *Service) executeChat(
 			if strings.TrimSpace(knowledge) != "" {
 				llmMessages = append([]*schema.Message{
 					{
-						Role:    schema.RoleType("system"),
+						Role:    "system",
 						Content: knowledge,
 					},
 				}, llmMessages...)

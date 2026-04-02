@@ -2,7 +2,6 @@ package config
 
 import (
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -21,6 +20,13 @@ const (
 	defaultRAGWorkerPrefetch      = 10
 )
 
+// RagModelConfig 远程向量模型（如火山方舟 Ark）连接信息。
+type RagModelConfig struct {
+	RagBaseUrl string
+	APIKey     string
+	Model      string
+}
+
 type RAGConfig struct {
 	Enabled           bool
 	TopK              int
@@ -33,46 +39,45 @@ type RAGConfig struct {
 	AllowedExtensions map[string]struct{}
 	WorkerCount       int
 	WorkerPrefetch    int
+	RagModelConfig    RagModelConfig
 }
 
 func LoadRAGConfig() RAGConfig {
-	enabled := defaultRAGEnabled
-	if raw := strings.TrimSpace(os.Getenv("RAG_ENABLED")); raw != "" {
-		if v, err := strconv.ParseBool(raw); err == nil {
-			enabled = v
-		}
-	}
-
-	topK := envInt("RAG_TOPK", defaultRAGTopK)
-	chunkSize := envInt("RAG_CHUNK_SIZE", defaultRAGChunkSize)
-	chunkOverlap := envInt("RAG_CHUNK_OVERLAP", defaultRAGChunkOverlap)
-	uploadMaxMB := envInt("RAG_UPLOAD_MAX_MB", defaultRAGUploadMaxMB)
-	queryTimeoutSeconds := envInt("RAG_QUERY_TIMEOUT_SECONDS", defaultRAGQueryTimeoutSeconds)
-	embeddingDims := envInt("RAG_EMBEDDING_DIMS", defaultRAGEmbeddingDimensions)
-	indexQueue := strings.TrimSpace(os.Getenv("RAG_INDEX_QUEUE"))
-	if indexQueue == "" {
-		indexQueue = defaultRAGIndexQueue
-	}
-	workerCount := envInt("RAG_WORKER_COUNT", defaultRAGWorkerCount)
-	workerPrefetch := envInt("RAG_WORKER_PREFETCH", defaultRAGWorkerPrefetch)
+	enabled := envBool("RAG_ENABLED", defaultRAGEnabled)
+	topK := envIntWithMin("RAG_TOPK", defaultRAGTopK, 1)
+	chunkSize := envIntWithMin("RAG_CHUNK_SIZE", defaultRAGChunkSize, 100)
+	chunkOverlap := envIntWithMin("RAG_CHUNK_OVERLAP", defaultRAGChunkOverlap, 0)
+	uploadMaxMB := envIntWithMin("RAG_UPLOAD_MAX_MB", defaultRAGUploadMaxMB, 1)
+	queryTimeout := envDurationSeconds("RAG_QUERY_TIMEOUT_SECONDS", defaultRAGQueryTimeoutSeconds, 1)
+	embeddingDims := envIntWithMin("RAG_EMBEDDING_DIMS", defaultRAGEmbeddingDimensions, 16)
+	indexQueue := envString("RAG_INDEX_QUEUE", defaultRAGIndexQueue)
+	workerCount := envIntWithMin("RAG_WORKER_COUNT", defaultRAGWorkerCount, 1)
+	workerPrefetch := envIntWithMin("RAG_WORKER_PREFETCH", defaultRAGWorkerPrefetch, 1)
 
 	allowed := parseAllowedExtensions(os.Getenv("RAG_ALLOWED_EXTENSIONS"))
 	if len(allowed) == 0 {
 		allowed = parseAllowedExtensions(defaultRAGAllowedExtensions)
 	}
 
+	ragModel := RagModelConfig{
+		RagBaseUrl: strings.TrimSpace(os.Getenv("RAG_MODEL_BASE_URL")),
+		APIKey:     strings.TrimSpace(os.Getenv("RAG_MODEL_API_KEY")),
+		Model:      strings.TrimSpace(os.Getenv("RAG_MODEL_NAME")),
+	}
+
 	return RAGConfig{
 		Enabled:           enabled,
-		TopK:              maxInt(topK, 1),
-		ChunkSize:         maxInt(chunkSize, 100),
-		ChunkOverlap:      maxInt(chunkOverlap, 0),
-		UploadMaxBytes:    int64(maxInt(uploadMaxMB, 1)) * 1024 * 1024,
-		QueryTimeout:      time.Duration(maxInt(queryTimeoutSeconds, 1)) * time.Second,
+		TopK:              topK,
+		ChunkSize:         chunkSize,
+		ChunkOverlap:      chunkOverlap,
+		UploadMaxBytes:    int64(uploadMaxMB) * 1024 * 1024,
+		QueryTimeout:      queryTimeout,
 		IndexQueue:        indexQueue,
-		EmbeddingDims:     maxInt(embeddingDims, 16),
+		EmbeddingDims:     embeddingDims,
 		AllowedExtensions: allowed,
-		WorkerCount:       maxInt(workerCount, 1),
-		WorkerPrefetch:    maxInt(workerPrefetch, 1),
+		WorkerCount:       workerCount,
+		WorkerPrefetch:    workerPrefetch,
+		RagModelConfig:    ragModel,
 	}
 }
 
@@ -89,18 +94,6 @@ func parseAllowedExtensions(raw string) map[string]struct{} {
 		out[v] = struct{}{}
 	}
 	return out
-}
-
-func envInt(key string, fallback int) int {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return fallback
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
-	}
-	return v
 }
 
 func maxInt(v int, min int) int {
