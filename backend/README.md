@@ -74,11 +74,33 @@ AIHelper
 {
   "session_id": "s001",
   "message": "你好",
-  "model_type": "dashscope"
+  "model_type": "dashscope",
+  "rag_mode": "auto"
 }
 ```
 
 - `model_type` 可选，支持 `dashscope` / `openai`，为空时按后端默认模型回退（`AI_DEFAULT_MODEL_TYPE`）。
+- `rag_mode` 可选，支持 `auto` / `off`，默认 `auto`。
+
+### 2.1) RAG 文档上传（异步索引）
+
+- URL: `POST /api/v1/AI/rag/upload`
+- Content-Type: `multipart/form-data`
+- 表单字段：
+  - `file`: 仅支持 `.txt/.md`
+- 返回：
+  - `doc_id`
+  - `status=processing`
+
+### 2.2) RAG 文档列表
+
+- URL: `GET /api/v1/AI/rag/docs`
+- 返回当前用户上传文档及索引状态（`processing/ready/failed`）。
+
+### 2.3) RAG 文档删除（可选）
+
+- URL: `DELETE /api/v1/AI/rag/docs/:doc_id`
+- 删除当前用户指定文档，并清理对应向量分块索引。
 
 - 成功返回：
 
@@ -150,6 +172,21 @@ AIHelper
 - `AI_STREAM_TIMEOUT_SECONDS`: 流式请求超时时间（秒，可选，默认 `300`）
 - `MYSQL_DSN`: 用户表连接串
 - `REDIS_ADDR`/`REDIS_PASSWORD`/`REDIS_DB`: Refresh Token 存储
+- `RABBITMQ_ENABLED`: 是否启用 RabbitMQ 异步落库（`true/false`）
+- `RABBITMQ_URL`: RabbitMQ 连接串
+- `RABBITMQ_CHAT_PERSIST_QUEUE`: 会话消息异步落库队列名
+- `RABBITMQ_DIAL_TIMEOUT_SECONDS`: RabbitMQ 连接超时（秒）
+- `RAG_ENABLED`: 是否启用 RAG（默认 `true`）
+- `RAG_TOPK`: 检索 TopK（默认 `3`）
+- `RAG_CHUNK_SIZE`: 分块大小（默认 `500`）
+- `RAG_CHUNK_OVERLAP`: 分块重叠（默认 `80`）
+- `RAG_UPLOAD_MAX_MB`: 上传大小上限 MB（默认 `10`）
+- `RAG_QUERY_TIMEOUT_SECONDS`: RAG 检索超时秒数（默认 `8`）
+- `RAG_INDEX_QUEUE`: RAG 索引任务队列名（默认 `aihelper.rag.index`）
+- `RAG_EMBEDDING_DIMS`: 向量维度（默认 `128`）
+- `RAG_ALLOWED_EXTENSIONS`: 允许扩展名（默认 `.txt,.md`）
+- `RAG_WORKER_COUNT`: 索引消费者并发数（默认 `3`）
+- `RAG_WORKER_PREFETCH`: 索引消费者 prefetch（默认 `10`）
 - `JWT_SECRET`: JWT 签名密钥
 - `JWT_ACCESS_MINUTES`: Access Token 过期分钟数（默认 15）
 - `JWT_REFRESH_HOURS`: Refresh Token 过期小时数（默认 168）

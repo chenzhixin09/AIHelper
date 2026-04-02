@@ -5,6 +5,9 @@ import (
 	"AIHelper/config"
 	"AIHelper/dao"
 	"AIHelper/model"
+	"AIHelper/mq"
+	"AIHelper/rag"
+	"AIHelper/storage"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,7 +36,11 @@ type Service struct {
 	sessionDAO *dao.SessionDAO
 	redis      *redis.Client
 	aiCfg      config.AIConfig
+	ragCfg     config.RAGConfig
 	models     *ai.AIModelFactory
+	publisher  *mq.ChatPersistPublisher
+	seqGen     *storage.SeqGenerator
+	ragQuery   *rag.RAGQuery
 }
 
 type redisMessage struct {
@@ -41,7 +48,7 @@ type redisMessage struct {
 	Content string `json:"c"` // content
 }
 
-func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory) *Service {
+func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory, publisher *mq.ChatPersistPublisher, seqGen *storage.SeqGenerator, ragQuery *rag.RAGQuery) *Service {
 	if models == nil {
 		models = ai.GetGlobalFactory()
 	}
@@ -49,17 +56,22 @@ func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *a
 		sessionDAO: sessionDAO,
 		redis:      redisClient,
 		aiCfg:      config.LoadAIConfig(),
+		ragCfg:     config.LoadRAGConfig(),
 		models:     models,
+		publisher:  publisher,
+		seqGen:     seqGen,
+		ragQuery:   ragQuery,
 	}
 }
 
-func (s *Service) Chat(ctx context.Context, userID string, sessionID string, request string, modelType string) (newSessionID string, reply string, err error) {
+func (s *Service) Chat(ctx context.Context, userID string, sessionID string, request string, modelType string, ragMode string) (newSessionID string, reply string, err error) {
 	return s.executeChat(
 		ctx,
 		userID,
 		sessionID,
 		request,
 		modelType,
+		ragMode,
 		"chat",
 		s.aiCfg.Timeout,
 		nil,
@@ -75,6 +87,7 @@ func (s *Service) ChatStream(
 	sessionID string,
 	request string,
 	modelType string,
+	ragMode string,
 	onSessionID func(sessionID string) error,
 	onChunk func(chunk string) error,
 ) (newSessionID string, reply string, err error) {
@@ -84,6 +97,7 @@ func (s *Service) ChatStream(
 		sessionID,
 		request,
 		modelType,
+		ragMode,
 		"chat-stream",
 		s.aiCfg.StreamTimeout,
 		onSessionID,
@@ -99,6 +113,7 @@ func (s *Service) executeChat(
 	sessionID string,
 	request string,
 	modelType string,
+	ragMode string,
 	logPrefix string,
 	llmTimeout time.Duration,
 	onSessionID func(sessionID string) error,
@@ -146,7 +161,24 @@ func (s *Service) executeChat(
 		llmCtx, cancel = context.WithTimeout(ctx, llmTimeout)
 	}
 	defer cancel()
-	replyText, err := generate(llmCtx, aiModel, s.toLLMMessages(s.trimContextTo20(llmHistory)))
+	llmMessages := s.toLLMMessages(s.trimContextTo20(llmHistory))
+	if s.shouldUseRAG(ragMode) {
+		results, ragErr := s.ragQuery.Retrieve(llmCtx, userID, message)
+		if ragErr != nil {
+			log.Printf("[%s] rag retrieve failed, fallback plain chat user_id=%s session_id=%s err=%v", logPrefix, userID, newID, ragErr)
+		} else if len(results) > 0 {
+			knowledge := rag.BuildKnowledgeContext(results)
+			if strings.TrimSpace(knowledge) != "" {
+				llmMessages = append([]*schema.Message{
+					{
+						Role:    schema.RoleType("system"),
+						Content: knowledge,
+					},
+				}, llmMessages...)
+			}
+		}
+	}
+	replyText, err := generate(llmCtx, aiModel, llmMessages)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || llmCtx.Err() == context.DeadlineExceeded {
 			log.Printf("[%s] llm timeout user_id=%s session_id=%s timeout=%s err=%v", logPrefix, userID, newID, llmTimeout, err)
@@ -169,16 +201,52 @@ func (s *Service) executeChat(
 	if appendErr := s.appendMessageToRedis(ctx, userID, newID, assistantMsg); appendErr != nil {
 		log.Printf("[%s] append assistant message to redis failed user_id=%s session_id=%s err=%v", logPrefix, userID, newID, appendErr)
 	}
-	if err = s.sessionDAO.InsertMessage(ctx, newID, userID, message, true); err != nil {
+	if s.seqGen == nil {
+		log.Printf("[%s] seq generator not configured user_id=%s session_id=%s", logPrefix, userID, newID)
 		return newID, "", ErrInternal
 	}
-	if err = s.sessionDAO.InsertMessage(ctx, newID, userID, replyText, false); err != nil {
-		log.Printf("[%s] insert assistant message failed user_id=%s session_id=%s err=%v", logPrefix, userID, newID, err)
+	userSeq, assistSeq, seqErr := s.seqGen.NextPair(ctx, newID)
+	if seqErr != nil {
+		log.Printf("[%s] allocate message seq failed user_id=%s session_id=%s err=%v", logPrefix, userID, newID, seqErr)
 		return newID, "", ErrInternal
 	}
-	_ = s.sessionDAO.TouchSession(ctx, newID, userID)
+	if s.publisher != nil {
+		publishErr := s.publisher.Publish(ctx, mq.ChatPersistPayload{
+			SessionID:        newID,
+			UserID:           userID,
+			UserMessage:      message,
+			AssistantMessage: replyText,
+			UserSeq:          userSeq,
+			AssistantSeq:     assistSeq,
+		})
+		if publishErr != nil {
+			log.Printf("[%s] publish chat persist message failed user_id=%s session_id=%s err=%v", logPrefix, userID, newID, publishErr)
+			return newID, "", ErrInternal
+		}
+	} else {
+		log.Printf("[%s] rabbitmq publisher not configured, fallback to sync persist user_id=%s session_id=%s", logPrefix, userID, newID)
+		if err = s.sessionDAO.InsertMessage(ctx, newID, userID, message, true, userSeq); err != nil {
+			return newID, "", ErrInternal
+		}
+		if err = s.sessionDAO.InsertMessage(ctx, newID, userID, replyText, false, assistSeq); err != nil {
+			log.Printf("[%s] insert assistant message failed user_id=%s session_id=%s err=%v", logPrefix, userID, newID, err)
+			return newID, "", ErrInternal
+		}
+		_ = s.sessionDAO.TouchSession(ctx, newID, userID)
+	}
 
 	return newID, replyText, nil
+}
+
+func (s *Service) shouldUseRAG(ragMode string) bool {
+	if !s.ragCfg.Enabled || s.ragQuery == nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(ragMode))
+	if mode == "" || mode == "auto" {
+		return true
+	}
+	return mode != "off"
 }
 
 func (s *Service) ensureSession(ctx context.Context, userID string, sessionID string, message string) (string, error) {
@@ -279,6 +347,35 @@ func (s *Service) DeleteSession(ctx context.Context, userID string, sessionID st
 		if redisErr := s.redis.Del(timeoutCtx, s.contextRedisKey(userID, sessionID)).Err(); redisErr != nil {
 			log.Printf("session context redis delete failed user_id=%s session_id=%s err=%v", userID, sessionID, redisErr)
 		}
+	}
+	return nil
+}
+
+func (s *Service) RenameSession(ctx context.Context, userID string, sessionID string, title string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return ErrBadRequest
+	}
+	newTitle := strings.TrimSpace(title)
+	if newTitle == "" {
+		return ErrBadRequest
+	}
+	newTitle = s.buildSessionTitle(newTitle)
+
+	timeoutCtx, cancel := context.WithTimeout(ctx, s.aiCfg.Timeout)
+	defer cancel()
+
+	ok, err := s.sessionDAO.SessionBelongsToUser(timeoutCtx, sessionID, userID)
+	if err != nil {
+		log.Printf("session check belongs before rename failed: %v", err)
+		return ErrInternal
+	}
+	if !ok {
+		return ErrUnauthorized
+	}
+
+	if err = s.sessionDAO.UpdateSessionTitle(timeoutCtx, sessionID, userID, newTitle); err != nil {
+		log.Printf("session rename failed: %v", err)
+		return ErrInternal
 	}
 	return nil
 }

@@ -20,5 +20,6 @@ type Message struct {
 	UserID    string    `json:"user_id"`
 	Content   string    `json:"content"`
 	IsUser    bool      `json:"is_user"`
+	Seq       int64     `json:"seq"`
 	CreatedAt time.Time `json:"created_at"`
 }

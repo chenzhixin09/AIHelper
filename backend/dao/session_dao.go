@@ -71,14 +71,14 @@ func (d *SessionDAO) GetRecentMessages(ctx context.Context, sessionID string, li
 	// 一次查询完成：先取最近 limit 条，再按时间正序返回给上层。
 	recentSubQuery := d.db.WithContext(ctx).
 		Table("messages").
-		Select("id, session_id, user_id, content, is_user, created_at").
+		Select("id, session_id, user_id, content, is_user, seq, created_at").
 		Where("session_id = ?", sessionID).
-		Order("created_at DESC, id DESC").
+		Order("seq DESC, id DESC").
 		Limit(limit)
 
 	err := d.db.WithContext(ctx).
 		Table("(?) as recent_messages", recentSubQuery).
-		Order("created_at ASC, id ASC").
+		Order("seq ASC, id ASC").
 		Find(&list).Error
 	if err != nil {
 		return nil, err
@@ -112,7 +112,7 @@ func (d *SessionDAO) ListMessagesBySession(ctx context.Context, sessionID string
 	err := d.db.WithContext(ctx).
 		Table("messages").
 		Where("session_id = ?", sessionID).
-		Order("created_at ASC, id ASC").
+		Order("seq ASC, id ASC").
 		Find(&list).Error
 	if err != nil {
 		return nil, err
@@ -120,15 +120,19 @@ func (d *SessionDAO) ListMessagesBySession(ctx context.Context, sessionID string
 	return list, nil
 }
 
-func (d *SessionDAO) InsertMessage(ctx context.Context, sessionID string, userID string, content string, isUser bool) error {
+func (d *SessionDAO) InsertMessage(ctx context.Context, sessionID string, userID string, content string, isUser bool, seq int64) error {
 	if sessionID == "" || userID == "" {
 		return errors.New("sessionID/userID empty")
+	}
+	if seq <= 0 {
+		return errors.New("message seq must be positive")
 	}
 	record := model.Message{
 		SessionID: sessionID,
 		UserID:    userID,
 		Content:   content,
 		IsUser:    isUser,
+		Seq:       seq,
 		CreatedAt: time.Now(),
 	}
 	return d.db.WithContext(ctx).Table("messages").Create(&record).Error
@@ -155,6 +159,19 @@ func (d *SessionDAO) SoftDeleteSession(ctx context.Context, sessionID string, us
 		Updates(map[string]any{
 			"deleted_at": now,
 			"updated_at": now,
+		}).Error
+}
+
+func (d *SessionDAO) UpdateSessionTitle(ctx context.Context, sessionID string, userID string, title string) error {
+	if sessionID == "" || userID == "" {
+		return errors.New("sessionID/userID empty")
+	}
+	return d.db.WithContext(ctx).
+		Table("sessions").
+		Where("id = ? AND user_id = ? AND deleted_at IS NULL", sessionID, userID).
+		Updates(map[string]any{
+			"title":      title,
+			"updated_at": time.Now(),
 		}).Error
 }
 
