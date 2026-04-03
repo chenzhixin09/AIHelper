@@ -33,7 +33,7 @@ func newOpenAICompatibleModel(ctx context.Context, cfg *openai.ChatModelConfig) 
 }
 
 func (m *OpenAICompatibleModel) Generate(ctx context.Context, messages []*schema.Message) (string, error) {
-	out, err := m.client.Generate(ctx, messages, []einomodel.Option{}...)
+	out, err := m.GenerateMessage(ctx, messages)
 	if err != nil {
 		return "", err
 	}
@@ -41,6 +41,17 @@ func (m *OpenAICompatibleModel) Generate(ctx context.Context, messages []*schema
 		return "", nil
 	}
 	return out.Content, nil
+}
+
+func (m *OpenAICompatibleModel) GenerateMessage(ctx context.Context, messages []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
+	out, err := m.client.Generate(ctx, messages, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func (m *OpenAICompatibleModel) GenerateStream(ctx context.Context, messages []*schema.Message, onChunk func(chunk string) error) (string, error) {

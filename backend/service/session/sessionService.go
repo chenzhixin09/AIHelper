@@ -4,6 +4,7 @@ import (
 	"AIHelper/ai"
 	"AIHelper/config"
 	"AIHelper/dao"
+	"AIHelper/mcp"
 	"AIHelper/model"
 	"AIHelper/mq"
 	"AIHelper/rag"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"github.com/go-redis/redis/v8"
 )
@@ -30,7 +32,10 @@ var (
 const (
 	contextCacheLimit = 20
 	contextCacheTTL   = 24 * time.Hour
+	maxMCPToolRounds  = 4
 )
+
+const mcpSystemPrompt = "你是 AIHelper 智能助手。你可以在需要实时信息时调用工具。当前可用工具：query_weather(city)。如果用户问题涉及天气，请优先调用工具，再基于工具结果回答。"
 
 type Service struct {
 	sessionDAO *dao.SessionDAO
@@ -41,6 +46,7 @@ type Service struct {
 	publisher  *mq.ChatPersistPublisher
 	seqGen     *storage.SeqGenerator
 	ragQuery   *rag.RAGQuery
+	mcpClient  *mcp.Client
 }
 
 type redisMessage struct {
@@ -48,7 +54,7 @@ type redisMessage struct {
 	Content string `json:"c"` // content
 }
 
-func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory, publisher *mq.ChatPersistPublisher, seqGen *storage.SeqGenerator, ragQuery *rag.RAGQuery, aiCfg config.AIConfig, ragCfg config.RAGConfig) *Service {
+func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *ai.AIModelFactory, publisher *mq.ChatPersistPublisher, seqGen *storage.SeqGenerator, ragQuery *rag.RAGQuery, mcpClient *mcp.Client, aiCfg config.AIConfig, ragCfg config.RAGConfig) *Service {
 	if models == nil {
 		models = ai.GetGlobalFactory()
 	}
@@ -61,6 +67,7 @@ func NewService(sessionDAO *dao.SessionDAO, redisClient *redis.Client, models *a
 		publisher:  publisher,
 		seqGen:     seqGen,
 		ragQuery:   ragQuery,
+		mcpClient:  mcpClient,
 	}
 }
 
@@ -75,9 +82,7 @@ func (s *Service) Chat(ctx context.Context, userID string, sessionID string, req
 		"chat",
 		s.aiCfg.Timeout,
 		nil,
-		func(execCtx context.Context, aiModel ai.AIModel, llmMessages []*schema.Message) (string, error) {
-			return aiModel.Generate(execCtx, llmMessages)
-		},
+		nil,
 	)
 }
 
@@ -101,9 +106,7 @@ func (s *Service) ChatStream(
 		"chat-stream",
 		s.aiCfg.StreamTimeout,
 		onSessionID,
-		func(execCtx context.Context, aiModel ai.AIModel, llmMessages []*schema.Message) (string, error) {
-			return aiModel.GenerateStream(execCtx, llmMessages, onChunk)
-		},
+		onChunk,
 	)
 }
 
@@ -117,7 +120,7 @@ func (s *Service) executeChat(
 	logPrefix string,
 	llmTimeout time.Duration,
 	onSessionID func(sessionID string) error,
-	generate func(execCtx context.Context, aiModel ai.AIModel, llmMessages []*schema.Message) (string, error),
+	onChunk func(chunk string) error,
 ) (newSessionID string, reply string, err error) {
 	message := strings.TrimSpace(request)
 	if message == "" {
@@ -178,7 +181,7 @@ func (s *Service) executeChat(
 			}
 		}
 	}
-	replyText, err := generate(llmCtx, aiModel, llmMessages)
+	replyText, err := s.generateWithMCP(llmCtx, aiModel, llmMessages, onChunk)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || llmCtx.Err() == context.DeadlineExceeded {
 			log.Printf("[%s] llm timeout user_id=%s session_id=%s timeout=%s err=%v", logPrefix, userID, newID, llmTimeout, err)
@@ -236,6 +239,90 @@ func (s *Service) executeChat(
 	}
 
 	return newID, replyText, nil
+}
+
+func (s *Service) generateWithMCP(ctx context.Context, aiModel ai.AIModel, llmMessages []*schema.Message, onChunk func(chunk string) error) (string, error) {
+	msgs := make([]*schema.Message, 0, len(llmMessages)+1)
+	msgs = append(msgs, schema.SystemMessage(mcpSystemPrompt))
+	msgs = append(msgs, llmMessages...)
+
+	tools := s.availableMCPTools()
+	for round := 0; round < maxMCPToolRounds; round++ {
+		assistantMsg, err := aiModel.GenerateMessage(ctx, msgs, einomodel.WithTools(tools))
+		if err != nil {
+			return "", err
+		}
+		if assistantMsg == nil {
+			return "", nil
+		}
+		if len(assistantMsg.ToolCalls) == 0 {
+			return assistantMsg.Content, s.streamTextChunks(assistantMsg.Content, onChunk)
+		}
+
+		msgs = append(msgs, assistantMsg)
+		for _, toolCall := range assistantMsg.ToolCalls {
+			toolResult := s.callMCPTool(ctx, toolCall)
+			msgs = append(msgs, schema.ToolMessage(toolResult, toolCall.ID, schema.WithToolName(toolCall.Function.Name)))
+		}
+	}
+	return "", fmt.Errorf("mcp tool rounds exceeded limit")
+}
+
+func (s *Service) availableMCPTools() []*schema.ToolInfo {
+	return []*schema.ToolInfo{
+		{
+			Name: "query_weather",
+			Desc: "根据城市名称查询天气信息。适用于用户询问天气、温度、降雨等场景。",
+			ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
+				"city": {
+					Type:     schema.String,
+					Desc:     "城市名称，例如：北京",
+					Required: true,
+				},
+			}),
+		},
+	}
+}
+
+func (s *Service) callMCPTool(ctx context.Context, toolCall schema.ToolCall) string {
+	if s.mcpClient == nil {
+		return `{"error":"mcp client not initialized"}`
+	}
+	args := map[string]any{}
+	rawArgs := strings.TrimSpace(toolCall.Function.Arguments)
+	if rawArgs != "" {
+		if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			return fmt.Sprintf(`{"error":"invalid tool arguments: %s"}`, err.Error())
+		}
+	}
+	result, err := s.mcpClient.CallTool(ctx, toolCall.Function.Name, args)
+	if err != nil {
+		return fmt.Sprintf(`{"error":"tool call failed: %s"}`, err.Error())
+	}
+	rawResult, err := json.Marshal(result)
+	if err != nil {
+		return fmt.Sprintf(`{"error":"marshal tool result failed: %s"}`, err.Error())
+	}
+	return string(rawResult)
+}
+
+func (s *Service) streamTextChunks(text string, onChunk func(chunk string) error) error {
+	if onChunk == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	// 非流式模型输出在服务端按小片段转发，兼容现有 SSE 前端消费方式。
+	const chunkSize = 12
+	runes := []rune(text)
+	for i := 0; i < len(runes); i += chunkSize {
+		end := i + chunkSize
+		if end > len(runes) {
+			end = len(runes)
+		}
+		if err := onChunk(string(runes[i:end])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) shouldUseRAG(ragMode string) bool {

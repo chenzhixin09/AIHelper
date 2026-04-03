@@ -216,6 +216,43 @@ go run .
 go run .
 ```
 
+## MCP（Model Context Protocol）接入
+
+当前已新增一个独立的 MCP Server（先提供天气查询工具，暂未对接 AI），并在后端启动时自动拉起 MCP Server + MCP Client 全局单例。
+
+### 1) 后端内置启动（推荐）
+
+在 `backend` 目录执行：
+
+```bash
+go run .
+```
+
+后端启动后会自动完成：
+
+1. 启动 MCP Server（默认地址 `http://127.0.0.1:18081/mcp`）
+2. 初始化 MCP Client（`initialize` + `notifications/initialized` + `tools/list`）
+3. 将 MCP Client 单例注入 `sessionService`
+
+已注册工具：
+
+- `query_weather`
+  - 入参：`city`（string，必填）
+  - 出参：天气 JSON 文本（当前为 mock 数据，后续可替换为真实天气 API）
+
+### 2) 独立验证（可选）
+
+在 `backend` 目录执行：
+
+```bash
+go run ./cmd/mcp_client
+```
+
+该示例会自动启动 MCP Server 并调用天气工具：
+
+1. 初始化全局 MCP Client
+2. `tools/call(query_weather)`
+
 ## 后续建议
 
 1. 在 `dao` 层替换为 MySQL/PostgreSQL 持久化会话记录。

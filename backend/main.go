@@ -7,6 +7,7 @@ import (
 	sessionController "AIHelper/controller/session"
 	userController "AIHelper/controller/user"
 	"AIHelper/dao"
+	"AIHelper/mcp"
 	"AIHelper/middleware"
 	"AIHelper/mq"
 	"AIHelper/rag"
@@ -33,6 +34,14 @@ func main() {
 	appCfg := config.MustLoad()
 	config.SetConfig(appCfg)
 	authCfg := appCfg.Auth
+
+	if err := mcp.StartServer(""); err != nil {
+		log.Fatalf("start mcp server failed: %v", err)
+	}
+	mcpClient, err := mcp.InitGlobalClient(context.Background(), "")
+	if err != nil {
+		log.Fatalf("init mcp client failed: %v", err)
+	}
 
 	gormDB, err := storage.GetGORM(authCfg)
 	if err != nil {
@@ -81,7 +90,7 @@ func main() {
 	ragQuery := rag.NewRAGQuery(ragEmbedder, ragRetriever, ragCfg.TopK)
 
 	authSvc := authService.NewService(userDAO, redisClient, authCfg)
-	sessionSvc := sessionService.NewService(sessionDAO, redisClient, aiFactory, chatPublisher, seqGen, ragQuery, appCfg.AI, ragCfg)
+	sessionSvc := sessionService.NewService(sessionDAO, redisClient, aiFactory, chatPublisher, seqGen, ragQuery, mcpClient, appCfg.AI, ragCfg)
 
 	userHandler := userController.NewHandler(authSvc, authCfg.Timeout)
 	ragPublisher, err := mq.NewRAGIndexPublisher(rabbitConn, ragCfg, rabbitCfg)
