@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/schema"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	mcpproto "github.com/mark3labs/mcp-go/mcp"
@@ -104,4 +105,53 @@ func (c *Client) CallTool(ctx context.Context, toolName string, arguments map[st
 		return nil, err
 	}
 	return result, nil
+}
+
+// ListToolInfos 拉取 MCP server 的工具列表，并转换为模型可消费的 ToolInfo。
+func (c *Client) ListToolInfos(ctx context.Context) ([]*schema.ToolInfo, error) {
+	resp, err := c.raw.ListTools(ctx, mcpproto.ListToolsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || len(resp.Tools) == 0 {
+		return []*schema.ToolInfo{}, nil
+	}
+
+	toolInfos := make([]*schema.ToolInfo, 0, len(resp.Tools))
+	for _, t := range resp.Tools {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			continue
+		}
+		toolInfos = append(toolInfos, &schema.ToolInfo{
+			Name: name,
+			Desc: strings.TrimSpace(t.Description),
+		})
+	}
+	return toolInfos, nil
+}
+
+// ToolResultString 提取工具返回中的文本，供写入 LLM 的 tool 消息。
+func ToolResultString(r *mcpproto.CallToolResult) string {
+	if r == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range r.Content {
+		switch t := c.(type) {
+		case mcpproto.TextContent:
+			b.WriteString(t.Text)
+		default:
+			if tc, ok := mcpproto.AsTextContent(c); ok && tc != nil {
+				b.WriteString(tc.Text)
+			}
+		}
+	}
+	if b.Len() > 0 {
+		return b.String()
+	}
+	if r.IsError {
+		return "工具执行出错"
+	}
+	return ""
 }

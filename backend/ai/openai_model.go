@@ -33,7 +33,7 @@ func newOpenAICompatibleModel(ctx context.Context, cfg *openai.ChatModelConfig) 
 }
 
 func (m *OpenAICompatibleModel) Generate(ctx context.Context, messages []*schema.Message) (string, error) {
-	out, err := m.GenerateMessage(ctx, messages)
+	out, err := m.client.Generate(ctx, messages, []einomodel.Option{}...)
 	if err != nil {
 		return "", err
 	}
@@ -43,47 +43,62 @@ func (m *OpenAICompatibleModel) Generate(ctx context.Context, messages []*schema
 	return out.Content, nil
 }
 
-func (m *OpenAICompatibleModel) GenerateMessage(ctx context.Context, messages []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
-	out, err := m.client.Generate(ctx, messages, opts...)
-	if err != nil {
-		return nil, err
+func (m *OpenAICompatibleModel) GenerateStream(ctx context.Context, messages []*schema.Message, tools []*schema.ToolInfo, toolChoice schema.ToolChoice, onChunk func(StreamChunk) error) error {
+	opts := make([]einomodel.Option, 0, 2)
+	if len(tools) > 0 {
+		opts = append(opts, einomodel.WithTools(tools))
 	}
-	if out == nil {
-		return nil, nil
+	if toolChoice != "" {
+		opts = append(opts, einomodel.WithToolChoice(toolChoice))
 	}
-	return out, nil
-}
 
-func (m *OpenAICompatibleModel) GenerateStream(ctx context.Context, messages []*schema.Message, onChunk func(chunk string) error) (string, error) {
-	streamReader, err := m.client.Stream(ctx, messages, []einomodel.Option{}...)
+	streamReader, err := m.client.Stream(ctx, messages, opts...)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if streamReader == nil {
-		return "", nil
+		return nil
 	}
 	defer streamReader.Close()
 
-	var builder strings.Builder
+	emit := func(ch StreamChunk) error {
+		if onChunk == nil {
+			return nil
+		}
+		return onChunk(ch)
+	}
+
 	for {
 		chunkMsg, recvErr := streamReader.Recv()
 		if errors.Is(recvErr, io.EOF) {
-			break
+			return emit(StreamChunk{Type: StreamChunkTypeDone})
 		}
 		if recvErr != nil {
-			return "", recvErr
+			return recvErr
 		}
-		if chunkMsg == nil || chunkMsg.Content == "" {
+		if chunkMsg == nil {
 			continue
 		}
-		builder.WriteString(chunkMsg.Content)
-		if onChunk != nil {
-			if err = onChunk(chunkMsg.Content); err != nil {
-				return "", err
+		if chunkMsg.Content != "" {
+			if err := emit(StreamChunk{Type: StreamChunkTypeText, Content: chunkMsg.Content}); err != nil {
+				return err
+			}
+		}
+		for i := range chunkMsg.ToolCalls {
+			tc := chunkMsg.ToolCalls[i]
+			if err := emit(StreamChunk{
+				Type: StreamChunkTypeToolCall,
+				ToolCall: &ToolCall{
+					Name:       tc.Function.Name,
+					Arguments:  tc.Function.Arguments,
+					ToolCallID: tc.ID,
+					Index:      tc.Index,
+				},
+			}); err != nil {
+				return err
 			}
 		}
 	}
-	return builder.String(), nil
 }
 
 // NewDashScopeModel 构造 DashScope 模型实例。

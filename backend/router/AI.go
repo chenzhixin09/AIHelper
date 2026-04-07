@@ -18,6 +18,5 @@ func AIRouter(r *gin.RouterGroup, authMiddleware gin.HandlerFunc, sessionHandler
 	r.GET("/rag/docs", fileHandler.ListRAGDocs)
 	r.DELETE("/rag/docs/:doc_id", fileHandler.DeleteRAGDoc)
 	r.POST("/rag/upload", fileHandler.UploadRAGDoc)
-	r.POST("/chat", sessionHandler.Chat)
 	r.POST("/chat/stream", sessionHandler.ChatStream)
 }

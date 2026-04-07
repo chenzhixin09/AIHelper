@@ -33,42 +33,6 @@ func NewHandler(sessionSvc *sessionService.Service) *Handler {
 	return &Handler{sessionSvc: sessionSvc}
 }
 
-// Chat 接收参数，调用service，响应结果
-func (h *Handler) Chat(c *gin.Context) {
-	var req ChatRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, http.StatusBadRequest, 40001, "请求体格式错误")
-		return
-	}
-
-	// 已由鉴权中间件统一验证并注入用户信息。
-	userIDInt64 := c.MustGet(middleware.ContextUserIDKey).(int64)
-	userID := fmt.Sprintf("%d", userIDInt64)
-
-	newSessionID, reply, err := h.sessionSvc.Chat(c.Request.Context(), userID, req.SessionID, req.Message, req.ModelType, req.RAGMode)
-	if err != nil {
-		if errors.Is(err, sessionService.ErrBadRequest) {
-			common.Fail(c, http.StatusBadRequest, 40002, "message 不能为空")
-			return
-		}
-		if errors.Is(err, sessionService.ErrUnauthorized) {
-			common.Fail(c, http.StatusForbidden, 40301, "session 不属于当前用户")
-			return
-		}
-		if errors.Is(err, sessionService.ErrTimeout) {
-			common.Fail(c, http.StatusGatewayTimeout, 50001, "模型响应超时，请稍后重试")
-			return
-		}
-		common.Fail(c, http.StatusInternalServerError, 50000, "服务繁忙，请稍后重试")
-		return
-	}
-
-	common.Success(c, gin.H{
-		"session_id": newSessionID,
-		"reply":      reply,
-	})
-}
-
 func (h *Handler) ChatStream(c *gin.Context) {
 	var req ChatRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

@@ -71,24 +71,31 @@ func newMCPServer() *mcpserver.MCPServer {
 }
 
 func registerWeatherTool(s *mcpserver.MCPServer) {
+	weatherClient := NewWeatherAPIClient()
 	tool := mcpproto.NewTool(
 		"query_weather",
-		mcpproto.WithDescription("根据城市名查询天气（当前为演示数据，后续可替换真实天气 API）"),
+		mcpproto.WithDescription("根据城市名查询实时天气信息"),
 		mcpproto.WithString("city", mcpproto.Description("城市名称，例如：北京"), mcpproto.Required()),
 	)
 
 	s.AddTool(tool, func(ctx context.Context, request mcpproto.CallToolRequest) (*mcpproto.CallToolResult, error) {
-		_ = ctx
 		city := strings.TrimSpace(mcpproto.ParseString(request, "city", ""))
 		if city == "" {
 			return mcpproto.NewToolResultError("参数 city 不能为空"), nil
 		}
 
-		weather := mockWeatherByCity(city)
-		payload := map[string]string{
-			"city":        city,
-			"weather":     weather,
-			"data_source": "mock",
+		weather, err := weatherClient.GetWeather(ctx, city)
+		if err != nil {
+			return mcpproto.NewToolResultError(fmt.Sprintf("查询天气失败: %v", err)), nil
+		}
+		payload := map[string]any{
+			"city":             city,
+			"location":         weather.Location,
+			"weather":          weather.Condition,
+			"temperature_c":    weather.Temperature,
+			"humidity_percent": weather.Humidity,
+			"wind_kmph":        weather.WindSpeed,
+			"data_source":      "wttr.in",
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
@@ -96,17 +103,4 @@ func registerWeatherTool(s *mcpserver.MCPServer) {
 		}
 		return mcpproto.NewToolResultText(string(raw)), nil
 	})
-}
-
-func mockWeatherByCity(city string) string {
-	switch city {
-	case "北京":
-		return "晴，12-22C"
-	case "上海":
-		return "多云，16-25C"
-	case "深圳":
-		return "小雨，20-27C"
-	default:
-		return "未知，15-24C"
-	}
 }
